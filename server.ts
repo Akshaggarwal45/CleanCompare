@@ -148,16 +148,9 @@ Rules you MUST strictly follow:
 5. Identify 2 to 5 concrete hiddenCatches (auto-renewal clauses, enterprise paywalls like SSO tax, non-refundable fees, hidden add-ons, seat minimums) with exact sourceQuote evidence.
 6. Ensure every row.cells array contains one entry for EVERY sourceId provided (${items.map((i) => i.id).join(', ')}).`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Compare the following ${items.length} captured pages and produce a normalized, source-verified comparison matrix:\n\n${promptPayload}`,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
+      const compareSchema = {
+        type: Type.OBJECT,
+        properties: {
               comparisonTitle: { type: Type.STRING },
               category: { type: Type.STRING },
               verdictSummary: { type: Type.STRING },
@@ -240,9 +233,61 @@ Rules you MUST strictly follow:
               },
             },
             required: ['comparisonTitle', 'category', 'verdictSummary', 'rows', 'hiddenCatches', 'bestFor'],
+      };
+
+      const contents = `Compare the following ${items.length} captured pages and produce a normalized, source-verified comparison matrix:\n\n${promptPayload}`;
+
+      const isTransientError = (err: unknown): boolean => {
+        const errObj = err as { status?: number; statusCode?: number; message?: string };
+        const code = errObj?.statusCode || errObj?.status;
+        const msg = (errObj?.message || '').toLowerCase();
+        return (
+          code === 503 ||
+          code === 429 ||
+          msg.includes('"code":503') ||
+          msg.includes('unavailable') ||
+          msg.includes('high demand')
+        );
+      };
+
+      const attemptGenerate = async (model: string, useLowThinking: boolean) =>
+        ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction,
+            ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            responseMimeType: 'application/json',
+            responseSchema: compareSchema,
           },
-        },
-      });
+        });
+
+      let response;
+      const attempts: Array<{ model: string; useLowThinking: boolean; delayMs: number }> = [
+        { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 0 },
+        { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 1200 },
+        { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayMs: 1500 },
+      ];
+
+      let lastErr: unknown;
+      for (const attempt of attempts) {
+        if (attempt.delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+        }
+        try {
+          response = await attemptGenerate(attempt.model, attempt.useLowThinking);
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isTransientError(err)) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastErr || new Error('Gemini service is temporarily busy. Please try again in a moment.');
+      }
 
       const rawJson = (response.text || '').trim();
       if (!rawJson) {
@@ -321,9 +366,18 @@ Rules you MUST strictly follow:
       res.json(result);
     } catch (error) {
       const errObj = error as Error & { statusCode?: number; status?: number };
-      const status = errObj.statusCode || errObj.status || 500;
+      let status = errObj.statusCode || errObj.status || 500;
       let message = errObj.message || 'Failed to generate comparison.';
-      if (status === 403 || status === 400) {
+      if (
+        status === 503 ||
+        message.includes('"code":503') ||
+        message.includes('UNAVAILABLE') ||
+        message.includes('high demand')
+      ) {
+        status = 503;
+        message =
+          'Gemini is experiencing a temporary high-demand spike right now. Wait a few seconds and click Compare Sources again.';
+      } else if (status === 403 || status === 400) {
         if (message.includes('API_KEY') || message.includes('PERMISSION_DENIED')) {
           message = 'Gemini API key check failed. Please verify GEMINI_API_KEY in Settings > Secrets.';
         }
