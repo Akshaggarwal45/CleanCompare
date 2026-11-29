@@ -1,0 +1,6 @@
+{
+  "name": "CleanCompare",
+  "description": "Difference-only, source-verified webpage and pricing comparison workspace with Chrome Manifest V3 Side Panel extension export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
