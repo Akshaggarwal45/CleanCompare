@@ -28,7 +28,7 @@ CleanCompare strips open browser tabs down to clean semantic text and tables, no
 
 ---
 
-## How Judges Can Test the Extension (2 Minutes)
+##  Test the Extension (2 Minutes)
 
 1. Open **https://cleancompare.onrender.com** *(or use the pre-configured `cleancompare-extension/` folder in this repo if uploaded)*.
 2. Click **Download Extension** in the top bar to save `cleancompare-extension.zip`, then unzip it.
