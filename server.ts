@@ -267,6 +267,8 @@ Rules you MUST strictly follow:
         { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 0 },
         { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 1200 },
         { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayMs: 1500 },
+        { model: 'gemini-3.5-flash-lite', useLowThinking: false, delayMs: 400 },
+      ];
       ];
 
       let lastErr: unknown;
