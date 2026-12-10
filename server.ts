@@ -1,4 +1,5 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ path: ['.env.local', '.env'] });
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -264,10 +265,11 @@ Rules you MUST strictly follow:
 
       let response;
       const attempts: Array<{ model: string; useLowThinking: boolean; delayMs: number }> = [
-        { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 0 },
-        { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 1200 },
         { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayMs: 1500 },
         { model: 'gemini-3.5-flash-lite', useLowThinking: false, delayMs: 400 },
+        { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 0 },
+        { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 1200 },
+       
       ];
 
       let lastErr: unknown;
