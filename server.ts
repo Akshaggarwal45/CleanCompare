@@ -269,7 +269,6 @@ Rules you MUST strictly follow:
         { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayMs: 1500 },
         { model: 'gemini-3.5-flash-lite', useLowThinking: false, delayMs: 400 },
       ];
-      ];
 
       let lastErr: unknown;
       for (const attempt of attempts) {
