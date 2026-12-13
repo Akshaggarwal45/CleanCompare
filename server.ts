@@ -11,10 +11,6 @@ import {
   buildChromeExtensionFiles,
   buildChromeExtensionZipBuffer,
 } from './src/server/extensionBuilder.ts';
-
-interface CompareSourceInput {
-  id: string;
-  label: string;
   url?: string;
   domain?: string;
   content: string;
