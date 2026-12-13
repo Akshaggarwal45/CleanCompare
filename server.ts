@@ -4,13 +4,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import { Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { fetchAndExtractUrl } from './src/server/extractor.ts';
 import {
   buildChromeExtensionFiles,
   buildChromeExtensionZipBuffer,
 } from './src/server/extensionBuilder.ts';
+
+interface CompareSourceInput {
+  id: string;
+  label: string;
   url?: string;
   domain?: string;
   content: string;
@@ -21,76 +25,24 @@ dotenv.config({ path: ['.env.local', '.env'] });
 
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 
-function httpError(message: string, statusCode: number) {
-  return Object.assign(new Error(message), { statusCode });
-}
-
-function getApiKey(): string {
-  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
-  if (!apiKey) {
-    throw httpError('OPENROUTER_API_KEY is not configured. Add it to .env.local or your secrets.', 503);
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !apiKey.trim()) {
+    const err = new Error(
+      'GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable live comparisons.'
+    );
+    (err as Error & { statusCode?: number }).statusCode = 503;
+    throw err;
   }
-  return apiKey;
-}
 
-// The schema below uses Gemini's "OBJECT"/"STRING" names; JSON Schema needs lowercase.
-function toJsonSchema(node: any): any {
-  if (Array.isArray(node)) return node.map(toJsonSchema);
-  if (!node || typeof node !== 'object') return node;
-  return Object.fromEntries(
-    Object.entries(node).map(([k, v]) => [
-      k,
-      k === 'type' && typeof v === 'string' ? v.toLowerCase() : toJsonSchema(v),
-    ])
-  );
-}
-
-async function generateComparison(system: string, user: string, schema: unknown): Promise<any> {
-  const apiKey = getApiKey();
-  const jsonSchema = toJsonSchema(schema);
-  let lastErr: unknown;
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 3000));
-    try {
-      const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(120_000),
-        body: JSON.stringify({
-          model: process.env.OPENROUTER_MODEL || 'openrouter/free',
-          messages: [
-            {
-              role: 'system',
-              content: `${system}\n\nReply with only JSON matching this schema:\n${JSON.stringify(jsonSchema)}`,
-            },
-            { role: 'user', content: user },
-          ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: { name: 'comparison', strict: false, schema: jsonSchema },
-          },
-          provider: { require_parameters: true },
-          max_tokens: 12000,
-        }),
-      });
-      const data: any = await r.json();
-      if (!r.ok || data.error) {
-        throw httpError(data.error?.message || 'OpenRouter request failed.', r.ok ? 502 : r.status);
-      }
-      const text: string = data.choices?.[0]?.message?.content || '';
-      const parsed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-      if (!Array.isArray(parsed.rows) || parsed.rows.length === 0) {
-        throw httpError('The model returned an incomplete comparison. Please retry.', 502);
-      }
-      return parsed;
-    } catch (err) {
-      lastErr = err;
-      const code = (err as { statusCode?: number }).statusCode;
-      if (code === 401 || code === 402 || code === 403) break;
-    }
-  }
-  throw lastErr;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 }
 
 function getAppOrigin(req: express.Request): string {
@@ -175,6 +127,8 @@ async function startServer() {
             typeof item.structuredData === 'string' ? item.structuredData.slice(0, 3_000) : '',
         };
       });
+
+      const ai = getGeminiClient();
 
       const promptPayload = items
         .map(
@@ -286,7 +240,67 @@ Rules you MUST strictly follow:
 
       const contents = `Compare the following ${items.length} captured pages and produce a normalized, source-verified comparison matrix:\n\n${promptPayload}`;
 
-      const parsed = await generateComparison(systemInstruction, contents, compareSchema);
+      const isRetryableModelError = (err: unknown): boolean => {
+        const errObj = err as { status?: number; statusCode?: number; message?: string };
+        const code = errObj?.statusCode || errObj?.status;
+        const msg = (errObj?.message || '').toLowerCase();
+        return (
+          code === 503 ||
+          code === 429 ||
+          code === 404 ||
+          msg.includes('"code":503') ||
+          msg.includes('unavailable') ||
+          msg.includes('high demand') ||
+          msg.includes('not_found')
+        );
+      };
+
+      const attemptGenerate = async (model: string, useLowThinking: boolean) =>
+        ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction,
+            ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            responseMimeType: 'application/json',
+            responseSchema: compareSchema,
+          },
+        });
+
+      let response;
+      const attempts: Array<{ model: string; useLowThinking: boolean; delayMs: number }> = [
+        { model: 'gemini-3.5-flash-lite', useLowThinking: false, delayMs: 0 },
+        { model: 'gemini-3.5-flash-lite', useLowThinking: false, delayMs: 3000 },
+        { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 6000 },
+      ];
+
+      let lastErr: unknown;
+      for (const attempt of attempts) {
+        if (attempt.delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+        }
+        try {
+          response = await attemptGenerate(attempt.model, attempt.useLowThinking);
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isRetryableModelError(err)) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastErr || new Error('Gemini service is temporarily busy. Please try again in a moment.');
+      }
+
+      const rawJson = (response.text || '').trim();
+      if (!rawJson) {
+        res.status(502).json({ error: 'Gemini returned an empty response. Please try again.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawJson);
 
       const normalizedRows = (Array.isArray(parsed.rows) ? parsed.rows : []).map(
         (row: Record<string, unknown>, rIdx: number) => ({
@@ -357,12 +371,26 @@ Rules you MUST strictly follow:
       res.json(result);
     } catch (error) {
       console.error('Compare failed:', error);
-      const errObj = error as Error & { statusCode?: number };
-      const status = errObj.statusCode || 500;
+      const errObj = error as Error & { statusCode?: number; status?: number };
+      let status = errObj.statusCode || errObj.status || 500;
       let message = errObj.message || 'Failed to generate comparison.';
-      if (status === 401) message = 'OpenRouter key check failed. Please verify OPENROUTER_API_KEY.';
-      if (status === 429) message = 'Free model rate limit reached. Wait a minute and retry.';
-      res.status(status).json({ error: message });
+      if (
+        status === 503 ||
+        message.includes('"code":503') ||
+        message.includes('UNAVAILABLE') ||
+        message.includes('high demand')
+      ) {
+        status = 503;
+        message =
+          'Gemini is experiencing a temporary high-demand spike right now. Wait a few seconds and click Compare Sources again.';
+      } else if (status === 403 || status === 400) {
+        if (message.includes('API_KEY') || message.includes('PERMISSION_DENIED')) {
+          message = 'Gemini API key check failed. Please verify GEMINI_API_KEY in Settings > Secrets.';
+        }
+      } else if (status === 429) {
+        message = 'Gemini rate limit reached. Wait a few seconds and retry your comparison.';
+      }
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
     }
   });
 
