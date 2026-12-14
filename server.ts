@@ -1,3 +1,4 @@
+
 import dotenv from 'dotenv';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -143,8 +144,8 @@ ${src.content}`
       const systemInstruction = `You are CleanCompare, a precision comparison analyst built to eliminate marketing fluff and expose real differences across high-stakes pages (SaaS pricing, apartments/rentals, travel policies, cloud tools, or hardware specs).
 
 Rules you MUST strictly follow:
-1. Extract 8 to 14 concrete, decision-critical attributes that matter to someone choosing between these sources. Each source text may contain several pages of the same site, marked \"=== Page: URL ===\"; search ALL of them before deciding something is missing.
-2. PREFER attributes that can be filled in for EVERY source. Choose attributes by what the pages actually contain, not by a generic checklist. Only include an attribute that one source lacks if it is genuinely decision-critical, and then at most 2 such rows in total.
+1. Extract 8 to 14 concrete, decision-critical attributes that matter to someone choosing between these sources. Each source text may contain several pages of the same site, marked "=== Page: URL ==="; search ALL of them before deciding something is missing.
+2. Always cover the core decision factors for the category when the pages or the web research give any evidence: price (and what it covers), ratings and reviews, location or distance, cancellation / refund / return terms, key features or amenities, fees and taxes, and availability or limits. Fill gaps from the WEB RESEARCH NOTES rather than dropping the attribute. NEVER make promo codes, coupons, banners, newsletter offers or loyalty pop-ups a row unless the pages contain no other comparable information; at most ONE row may mention promotions, and only as a low-importance row about discounts that change the final price. Order rows by importance (high first).
 3. When a source is a listing or search-results page (many hotels, rentals, products, plans), summarize it from the listings it shows: number of listings shown, lowest / highest / typical price (with currency and per-night or per-month basis), typical rating and review counts, distance or location, and which perks or terms (breakfast, free cancellation, Wi-Fi, deposits, taxes and fees) appear on listings. Quote the specific listing text as evidence. Do not answer \"Not specified\" when a price, rating or term appears anywhere in the text; use the closest evidence and say in the note what it applies to (for example \"first 10 listings shown\").
 4. Normalize units and billing cadences across sources so rows are apples-to-apples (e.g., convert \"$144/yr\" to \"$12/mo\" and put \"Billed annually ($144/yr)\" in the note; align cancellation windows, per-seat fees, deposit terms, limits, and currencies).
 5. Mark hasDifference=true ONLY when values genuinely differ across the sources; mark hasDifference=false when all sources offer essentially the same thing.
@@ -341,7 +342,7 @@ Rules you MUST strictly follow:
 
       const parsed = JSON.parse(rawJson);
 
-      let normalizedRows = (Array.isArray(parsed.rows) ? parsed.rows : []).map(
+      const normalizedRows = (Array.isArray(parsed.rows) ? parsed.rows : []).map(
         (row: Record<string, unknown>, rIdx: number) => ({
           id: `row_${rIdx + 1}_${crypto.randomUUID().slice(0, 6)}`,
           attribute: String(row.attribute || 'Attribute'),
@@ -378,20 +379,6 @@ Rules you MUST strictly follow:
           }),
         })
       );
-
-      // Prefer rows that have real data for every source; keep gap rows only to reach a useful size.
-      {
-        const missingCount = (row: { cells: Array<{ status: string }> }) =>
-          row.cells.filter((c) => c.status === 'missing').length;
-        const full = normalizedRows.filter((r: any) => missingCount(r) === 0);
-        if (full.length >= 6) {
-          normalizedRows = full;
-        } else {
-          normalizedRows = [...normalizedRows]
-            .sort((a: any, b: any) => missingCount(a) - missingCount(b))
-            .slice(0, Math.max(full.length, 8));
-        }
-      }
 
       const normalizedCatches = (Array.isArray(parsed.hiddenCatches) ? parsed.hiddenCatches : []).map(
         (c: Record<string, unknown>, idx: number) => ({
