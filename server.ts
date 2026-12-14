@@ -1,4 +1,3 @@
-
 import dotenv from 'dotenv';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -149,9 +148,9 @@ Rules you MUST strictly follow:
 3. When a source is a listing or search-results page (many hotels, rentals, products, plans), summarize it from the listings it shows: number of listings shown, lowest / highest / typical price (with currency and per-night or per-month basis), typical rating and review counts, distance or location, and which perks or terms (breakfast, free cancellation, Wi-Fi, deposits, taxes and fees) appear on listings. Quote the specific listing text as evidence. Do not answer \"Not specified\" when a price, rating or term appears anywhere in the text; use the closest evidence and say in the note what it applies to (for example \"first 10 listings shown\").
 4. Normalize units and billing cadences across sources so rows are apples-to-apples (e.g., convert \"$144/yr\" to \"$12/mo\" and put \"Billed annually ($144/yr)\" in the note; align cancellation windows, per-seat fees, deposit terms, limits, and currencies).
 5. Mark hasDifference=true ONLY when values genuinely differ across the sources; mark hasDifference=false when all sources offer essentially the same thing.
-6. Every single cell MUST include a verbatim sourceQuote copied directly from that source's provided text (under 200 chars) proving the claim. Only if the source text truly never mentions the attribute, set normalizedValue to \"Not specified\", status to \"missing\", and sourceQuote to \"No explicit mention found in captured page text.\" Never fabricate specs or prices.
+6. Every single cell MUST include a verbatim sourceQuote copied directly from that source's provided text (under 200 chars) proving the claim. Only if the source text truly never mentions the attribute, set normalizedValue to \"Not specified\", status to \"missing\", and sourceQuote to \"No explicit mention found in captured page text.\" Never fabricate specs or prices. EXCEPTION: if the page text lacks an attribute but the WEB RESEARCH NOTES provide it, use that value, start the sourceQuote with "Web research: " followed by a short snippet from the notes, and add note "From web research, not on the page". Page evidence always wins over research when they conflict.
 7. Identify 2 to 5 concrete hiddenCatches (auto-renewal clauses, paywalls, non-refundable fees, taxes added at checkout, hidden add-ons, minimums) with exact sourceQuote evidence.
-8. Ensure every row.cells array contains one entry for EVERY sourceId provided (${items.map((i) => i.id).join(', ')}).`;
+8. Use the research notes to understand what each page is really about and its likely message, and let that decide which attributes matter most.\n9. Ensure every row.cells array contains one entry for EVERY sourceId provided (${items.map((i) => i.id).join(', ')}).`;
 
       const compareSchema = {
         type: Type.OBJECT,
@@ -240,7 +239,45 @@ Rules you MUST strictly follow:
             required: ['comparisonTitle', 'category', 'verdictSummary', 'rows', 'hiddenCatches', 'bestFor'],
       };
 
-      const contents = `Compare the following ${items.length} captured pages and produce a normalized, source-verified comparison matrix:\n\n${promptPayload}`;
+      // Understand what each page is about, then gather outside information on that topic.
+      // Optional: if Search grounding is unavailable or rate limited, the comparison still runs on the pages alone.
+      let researchNotes = '';
+      try {
+        const overview = items
+          .map(
+            (src) =>
+              `SOURCE ${src.id}\nTitle: ${src.label}\nSite: ${src.domain}\nURL: ${src.url || 'N/A'}\nPage excerpt: ${src.content.slice(0, 1500)}`
+          )
+          .join('\n\n');
+        const researchPrompt = `A visitor pinned these pages and wants to compare them before making a decision.\n\n${overview}\n\nFor EACH source: (1) in one line, say what it really is and what the visitor is probably trying to decide (the underlying topic, product, place or service, and the page's message, not just its wording); (2) use Google Search to find independent, current facts a careful buyer would want that a single page may not show, such as official pricing and policies, fees added later, typical ratings and reviews, common complaints, and how it differs from its direct competitors. Write short plain-text notes under each SOURCE id. Keep it factual, say "unverified" when you cannot confirm something, and never invent numbers.`;
+        const researchModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+        for (const model of researchModels) {
+          try {
+            const r = await ai.models.generateContent({
+              model,
+              contents: researchPrompt,
+              config: { tools: [{ googleSearch: {} }] },
+            });
+            const text = (r.text || '').trim();
+            if (text) {
+              const chunks = (r as any).candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+              const links = chunks
+                .map((c: any) => c.web?.uri)
+                .filter(Boolean)
+                .slice(0, 8)
+                .join('\n');
+              researchNotes = text.slice(0, 6000) + (links ? `\n\nWeb sources used:\n${links}` : '');
+              break;
+            }
+          } catch (err) {
+            console.warn(`Research step failed on ${model}:`, (err as Error).message);
+          }
+        }
+      } catch (err) {
+        console.warn('Research step skipped:', (err as Error).message);
+      }
+
+      const contents = `Compare the following ${items.length} captured pages and produce a normalized, source-verified comparison matrix:\n\n${promptPayload}${researchNotes ? `\n\n=== WEB RESEARCH NOTES (gathered outside the pages; use to fill gaps and add context) ===\n${researchNotes}` : ''}`;
 
       const isRetryableModelError = (err: unknown): boolean => {
         const errObj = err as { status?: number; statusCode?: number; message?: string };
